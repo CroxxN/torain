@@ -83,7 +83,7 @@ impl TinyMT {
 
     pub fn get_u32(&self) -> u32 {
         let mut t0 = self.status[3];
-        let t1 = self.status[0] + (self.status[2] >> SH8);
+        let t1 = (self.status[0] as u32) + (self.status[2] >> SH8);
 
         t0 ^= t1;
 
