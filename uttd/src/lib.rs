@@ -17,7 +17,7 @@ pub enum UttdError {
     IpParseFail(AddrParseError),
     IoError(std::io::Error),
     FailedRequest,
-    RequestTimeout,
+    RequestTimeout(tokio::time::error::Elapsed),
 }
 
 impl From<AddrParseError> for UttdError {
@@ -33,8 +33,8 @@ impl From<std::io::Error> for UttdError {
 }
 
 impl From<tokio::time::error::Elapsed> for UttdError {
-    fn from(_: tokio::time::error::Elapsed) -> Self {
-        Self::RequestTimeout
+    fn from(value: tokio::time::error::Elapsed) -> Self {
+        Self::RequestTimeout(value)
     }
 }
 
@@ -122,7 +122,7 @@ impl Stream {
     /// // or
     /// let mut res: Vec<u8> = Vec::with_capacity(10);
     /// ```
-    pub fn send(&mut self, data: &[u8], res: &mut Vec<u8>) -> Result<(), UttdError> {
+    pub fn send(&mut self, data: &[u8], res: &mut Vec<u8>) -> Result<usize, UttdError> {
         // Using Vec::new() works for tcp streams but fails for UDP requests because the .recv()
         // method for UDP expects an already allocated buffer. Vec::new() just creates a container with length 0.
         // So, we iniliatize a vec with vec![] to initialize a vec with 1024 bytes of space. If any request is larger than that,
@@ -131,42 +131,42 @@ impl Stream {
         // let mut res = vec![0u8; 1024];
         // let mut udp_res = [0; 1024];
         match &mut self.stream {
-            StreamType::TCP(t) => {
-                Self::send_tcp(t, data, res)?;
-            }
-            StreamType::UDP(t) => {
-                Self::send_udp(&mut t.socket, data, res)?;
-            }
+            StreamType::TCP(t) => Ok(Self::send_tcp(t, data, res)?),
+            StreamType::UDP(t) => Ok(Self::send_udp(&mut t.socket, data, res)?),
         }
-        Ok(())
     }
 
-    fn send_tcp(stream: &mut TcpStream, data: &[u8], res: &mut Vec<u8>) -> Result<(), UttdError> {
+    fn send_tcp(
+        stream: &mut TcpStream,
+        data: &[u8],
+        res: &mut Vec<u8>,
+    ) -> Result<usize, UttdError> {
         if res.is_empty() {
             stream.write_all(data)?;
-            stream.read_to_end(res)?;
+            Ok(stream.read_to_end(res).unwrap())
         } else {
             stream.write_all(data).unwrap();
+            // change this
             assert!(res.len() == 68);
             stream.read_exact(res).unwrap();
+            return Ok(68);
         }
-        Ok(())
     }
 
-    fn send_udp(stream: &mut UdpSocket, data: &[u8], res: &mut Vec<u8>) -> Result<(), UttdError> {
+    fn send_udp(
+        stream: &mut UdpSocket,
+        data: &[u8],
+        res: &mut Vec<u8>,
+    ) -> Result<usize, UttdError> {
         // if timeout, retry for 5 times
         for _ in 0..2 {
             stream.send(data).unwrap();
-            if stream.recv(res).is_ok() {
-                break;
+            if let Ok(r) = stream.recv(res) {
+                return Ok(r);
             }
         }
         // if after 5 tires still no response, return error
-        if res.is_empty() {
-            return Err(UttdError::FailedRequest);
-        }
-
-        Ok(())
+        return Err(UttdError::FailedRequest);
     }
 
     /// Perform a get request on this stream
@@ -231,6 +231,13 @@ impl<'a> AsyncStream {
             _ => unimplemented!(),
         }
     }
+    pub async fn default_udp() -> Result<Self, UttdError> {
+        Ok(AsyncStream {
+            async_stream_type: AsyncStreamType::UtpStream(
+                tokio::net::UdpSocket::bind("0.0.0.0:0").await?,
+            ),
+        })
+    }
 
     /// Send `data` to the stream and receive in `res`
     /// Note: Peers are continuous stream of data. You must
@@ -243,6 +250,15 @@ impl<'a> AsyncStream {
             AsyncStream {
                 async_stream_type: AsyncStreamType::UtpStream(u),
             } => Self::send_utp(u, data, res).await,
+        }
+    }
+
+    pub async fn send_to(&self, data: &[u8], addr: &Url) -> Result<usize, UttdError> {
+        match self {
+            AsyncStream {
+                async_stream_type: AsyncStreamType::UtpStream(u),
+            } => Self::send_udp_to(u, data, addr).await,
+            _ => Err(UttdError::FailedRequest),
         }
     }
 
@@ -261,19 +277,23 @@ impl<'a> AsyncStream {
         data: &[u8],
         res: &mut Vec<u8>,
     ) -> Result<usize, UttdError> {
-        let mut read = 0;
-        for _ in 0..5 {
-            read = utp.send(data).await.unwrap();
-            if let Ok(r) = tokio::time::timeout(Duration::from_secs(10), utp.recv(res)).await? {
-                read = r;
-                break;
+        for _ in 0..2 {
+            if let None = utp.send(data).await.ok() {
+                continue;
+            }
+            if let Ok(r) = tokio::time::timeout(Duration::from_secs(2), utp.recv(res)).await {
+                return Ok(r?);
             }
         }
-        // if after 10 tires still no response, return error
-        if res.is_empty() {
-            return Err(UttdError::FailedRequest);
-        }
+        Err(UttdError::FailedRequest)
+    }
 
+    pub async fn send_udp_to(
+        utp: &tokio::net::UdpSocket,
+        data: &[u8],
+        addr: &Url,
+    ) -> Result<usize, UttdError> {
+        let read = utp.send_to(&data, &addr.host).await?;
         Ok(read)
     }
 
@@ -322,6 +342,14 @@ impl<'a> AsyncStream {
     ) -> Result<(), UttdError> {
         _ = tokio::time::timeout(Duration::from_secs(121), utp.recv(res)).await??;
         Ok(())
+    }
+    pub async fn receive_udp(&self, res: &mut Vec<u8>) -> Result<usize, UttdError> {
+        match &self.async_stream_type {
+            AsyncStreamType::TcpStream(_) => Err(UttdError::FailedRequest),
+            AsyncStreamType::UtpStream(u) => {
+                Ok(tokio::time::timeout(Duration::from_secs(5), u.recv(res)).await??)
+            }
+        }
     }
 }
 

@@ -5,7 +5,9 @@ use std::{fmt::Display, time::SystemTimeError};
 use uttd::error::UrlError;
 use uttd::UttdError;
 
-#[derive(Debug, Clone)]
+use crate::serde::KrpcError;
+
+#[derive(Debug)]
 pub enum DHTError {
     // DHT Query errors
     GenericError,
@@ -15,7 +17,7 @@ pub enum DHTError {
     // other errors
     FailedSystemTimeGen(SystemTimeError),
     UrlFormError(UrlError),
-    RequestError,
+    RequestError(UttdError),
     Serde(SerdeError),
 }
 
@@ -67,10 +69,21 @@ impl Display for DHTError {
             DHTError::UnknownMethod => write!(f, "Error: 204 Protocol Error: Unknown Method"),
             DHTError::UrlFormError(u) => write!(f, "Error forming url: {u}"),
             DHTError::Serde(s) => write!(f, "Serde Error: {s}"),
-            DHTError::RequestError => write!(f, "Failed to send or receive packets"),
+            DHTError::RequestError(r) => write!(f, "Failed to send or receive packets: {:?}", r),
             DHTError::FailedSystemTimeGen(e) => {
                 write!(f, "Error: Failed to generate system time: {}", e)
             }
+        }
+    }
+}
+
+impl From<KrpcError> for DHTError {
+    fn from(value: KrpcError) -> Self {
+        match value {
+            KrpcError::GenericError => Self::GenericError,
+            KrpcError::ProtocError => Self::ProtocError,
+            KrpcError::ServerError => Self::ServerError,
+            KrpcError::UnknownMethod => Self::UnknownMethod,
         }
     }
 }
@@ -88,8 +101,8 @@ impl From<UrlError> for DHTError {
 }
 
 impl From<UttdError> for DHTError {
-    fn from(_value: UttdError) -> Self {
-        Self::RequestError
+    fn from(value: UttdError) -> Self {
+        Self::RequestError(value)
     }
 }
 

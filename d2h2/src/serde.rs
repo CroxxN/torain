@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use bencode::bencode::BTypes;
 use uttd::url::{Scheme, Url};
 
-use crate::error::{self, DHTError, Keys, SerdeError};
+use crate::error::{self, Keys, SerdeError};
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct KRPC {
@@ -21,11 +21,11 @@ pub enum MessageType {
         id: [u8; 20],
         response: ResponseType,
     },
-    Error(error::DHTError),
+    Error(KrpcError),
 }
 
 // Empty tags. Makes life easier to decode responses
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Copy, Clone)]
 pub enum MessageTag {
     Ping,
     FindNode,
@@ -70,9 +70,48 @@ pub enum Peers {
 }
 
 #[derive(Debug, PartialEq, Clone)]
+// this can become Copy
 pub struct NodeInfo {
     pub id: [u8; 20],
     pub url: Url,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PeerResponse {
+    token: [u8; 20],
+    peer: Vec<Url>,
+}
+
+impl PeerResponse {
+    pub fn new(token: [u8; 20], peer: Vec<Url>) -> Self {
+        Self { token, peer }
+    }
+}
+
+#[derive(Debug, PartialEq, Copy, Clone)]
+pub enum KrpcError {
+    GenericError,
+    ServerError,
+    ProtocError,
+    UnknownMethod,
+}
+impl KrpcError {
+    pub fn error_code(&self) -> u32 {
+        match self {
+            Self::GenericError => 201,
+            Self::ServerError => 202,
+            Self::ProtocError => 203,
+            Self::UnknownMethod => 204,
+        }
+    }
+    pub fn error_message(&self) -> String {
+        match self {
+            Self::GenericError => "A Generic Error Occured".into(),
+            Self::ServerError => "A Server Error Occured".into(),
+            Self::ProtocError => "Malformed Packet Detected".into(),
+            Self::UnknownMethod => "Unknown argument or method".into(),
+        }
+    }
 }
 
 impl KRPC {
@@ -185,7 +224,7 @@ impl KRPC {
         outer_args.insert("t".into(), BTypes::BSTRING(tid.into()));
         Ok(BTypes::DICT(outer_args))
     }
-    fn error_btrees(tid: [u8; 2], e: DHTError) -> Result<BTypes, SerdeError> {
+    fn error_btrees(tid: [u8; 2], e: KrpcError) -> Result<BTypes, SerdeError> {
         let mut outer_args: BTreeMap<String, BTypes> = BTreeMap::new();
 
         outer_args.insert("y".into(), BTypes::BSTRING(b"e".into()));
@@ -256,7 +295,7 @@ impl KRPC {
         };
         let message = message?;
         Ok(Self {
-            transact_id: transaction_id.try_into().unwrap(), // remove unwrap
+            transact_id: transaction_id[0..2].try_into().unwrap(), // remove unwrap
             message_type: message,
         })
     }
@@ -266,10 +305,10 @@ impl KRPC {
         if let &BTypes::LIST(l) = &error {
             if let BTypes::INT(bint) = l[0] {
                 match bint {
-                    201 => dht_error = DHTError::GenericError,
-                    202 => dht_error = DHTError::ServerError,
-                    203 => dht_error = DHTError::ProtocError,
-                    _ => dht_error = DHTError::UnknownMethod,
+                    201 => dht_error = KrpcError::GenericError,
+                    202 => dht_error = KrpcError::ServerError,
+                    203 => dht_error = KrpcError::ProtocError,
+                    _ => dht_error = KrpcError::UnknownMethod,
                 }
                 return Ok(MessageType::Error(dht_error));
             };
@@ -304,12 +343,14 @@ impl KRPC {
             MessageTag::FindNode | MessageTag::GetPeers => {
                 let token: Option<[u8; 20]> = if let Some(BTypes::BSTRING(bs)) = d.get("token") {
                     let mut tks = [0u8; 20];
-                    tks[0..8].copy_from_slice(bs.as_slice());
+                    tks[0..bs.len()].copy_from_slice(bs.as_slice());
                     Some(tks)
                 } else {
                     None
                 };
-                if let Some(BTypes::BSTRING(bs)) = d.get("nodes") {
+                // get_peers responses may carry both "values" and "nodes"; prefer the peers
+                let has_values = hint == MessageTag::GetPeers && d.contains_key("values");
+                if let (Some(BTypes::BSTRING(bs)), false) = (d.get("nodes"), has_values) {
                     if bs.len() % 26 != 0 {
                         return Err(SerdeError::BencodeGenericError);
                     }

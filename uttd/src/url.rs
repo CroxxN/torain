@@ -2,6 +2,7 @@ use crate::error::UrlError;
 
 /// Url
 #[derive(PartialEq, Eq, Debug, Clone)]
+// TODO: modify this to make it Copy
 pub struct Url {
     /// Scheme of the url --- HTTPS, HTTP or UDP
     pub scheme: Scheme,
