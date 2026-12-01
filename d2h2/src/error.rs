@@ -125,8 +125,7 @@ pub enum SerdeError {
     SliceConversion(TryFromSliceError),
     ParsingUrl(UrlError),
     VecSlice,
-    // TODO: Remove
-    UnimplementedQueryParsing,
+    UnidentifiedQuery,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Keys {
@@ -159,7 +158,7 @@ impl PartialEq for SerdeError {
             (Self::SliceConversion(_), Self::SliceConversion(_)) => true,
             (Self::ParsingUrl(a), Self::ParsingUrl(b)) => a == b,
             (Self::VecSlice, Self::VecSlice) => true,
-            (Self::UnimplementedQueryParsing, Self::UnimplementedQueryParsing) => true,
+            (Self::UnidentifiedQuery, Self::UnidentifiedQuery) => true,
             _ => false,
         }
     }
@@ -174,8 +173,7 @@ impl Display for SerdeError {
             Self::UnknownDHTError => write!(f, "Error: Unknown DHT Error Encountered"),
             Self::NoValidIDPresent => write!(f, "Error: No valid id present on the packet"),
             Self::InvalidMessageType => write!(f, "Error: Invalid message type"),
-            // TODO: Remove
-            Self::UnimplementedQueryParsing => write!(
+            Self::UnidentifiedQuery => write!(
                 f,
                 "Warning: Implemented DHT message parsing. You should NOT have reached this"
             ),
@@ -236,28 +234,5 @@ impl From<UrlError> for SerdeError {
 impl From<Vec<u8>> for SerdeError {
     fn from(_value: Vec<u8>) -> Self {
         Self::VecSlice
-    }
-}
-
-#[derive(Debug)]
-pub enum D2H2ClientError {
-    MoveOutofArcError,
-    UrlFormError(UrlError),
-}
-
-impl Display for D2H2ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            D2H2ClientError::MoveOutofArcError => {
-                write!(f, "Error: Breaking Error: Moving out of Arc")
-            }
-            D2H2ClientError::UrlFormError(e) => write!(f, "Invalid Url: {e}"),
-        }
-    }
-}
-
-impl From<UrlError> for D2H2ClientError {
-    fn from(value: UrlError) -> Self {
-        Self::UrlFormError(value)
     }
 }

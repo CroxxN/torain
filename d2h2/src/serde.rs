@@ -243,7 +243,7 @@ impl KRPC {
             if let BTypes::DICT(d) = bencode::bencode::decode(&mut message.into_iter())? {
                 d
             } else {
-                // TODO: fix this
+                // TODO: more helpful error message
                 return Err(error::SerdeError::BencodeGenericError);
             };
         let transaction_id: Vec<u8> = deserialized
@@ -339,7 +339,6 @@ impl KRPC {
                 };
                 Ok(MessageType::Response { id: id, response })
             }
-            // TODO: combine FindNode and GetPeers
             MessageTag::FindNode | MessageTag::GetPeers => {
                 let token: Option<[u8; 20]> = if let Some(BTypes::BSTRING(bs)) = d.get("token") {
                     let mut tks = [0u8; 20];
@@ -398,7 +397,7 @@ impl KRPC {
                         },
                     })
                 } else {
-                    Err(error::SerdeError::UnimplementedQueryParsing)
+                    Err(error::SerdeError::UnidentifiedQuery)
                 }
             }
         }
@@ -496,8 +495,6 @@ mod test {
     };
 
     use super::{MessageType, KRPC};
-
-    // TODO: return SerdeError instead of unwrap
 
     #[test]
     fn deserialize_response_transaction_id() -> Result<(), SerdeError> {

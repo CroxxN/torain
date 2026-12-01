@@ -13,6 +13,7 @@ use std::{
     time::{self, Duration},
 };
 use tokio::{
+    fs, io,
     sync::{oneshot, Mutex},
     task::JoinSet,
 };
@@ -34,7 +35,9 @@ use uttd::{
 // use "udp" here, despite not requiring the scheme, to let
 // our url library know that we want to create a *UDP* async stream.
 
+// K-bucket, k = 8, 8 buckets in each tree node
 const K: u8 = 8;
+// concurrency parameter. 3 simultaneous connections at a time
 const ALPHA: u8 = 3;
 static TT: AtomicU16 = AtomicU16::new(0);
 
@@ -64,7 +67,7 @@ pub fn xor_distance(node: &[u8; 20], target: &[u8; 20]) -> [u8; 20] {
 #[derive(Debug)]
 pub struct DHT {
     node_id: [u8; 20],
-    // TODO:
+    // TODO: change the tt type from [u8; 2] to Vec<> or self-implemented tinyvec
     in_flight: Mutex<HashMap<[u8; 2], ReceiveTag>>, // maybe HashMap<[u8; 2], &'a KRPC> maybe [u8; 4] or Vec<u8> or smallvec<u8>
     stream: Arc<AsyncStream>,
     table: Mutex<BucketTree>,
@@ -89,6 +92,10 @@ impl DHT {
         let dht_send = dht.clone();
         tokio::spawn(async move { dht_send.packet_landing().await });
         Ok(dht)
+    }
+    pub async fn save(self){
+        // TODO: implement serializing Routing Table to file
+        let fs = fs::write("~/.torain/DHTTable", "");
     }
     pub fn new_nodeid() -> [u8; 20] {
         let mut sha1_gen = sha1::Sha1::new();
@@ -139,12 +146,6 @@ impl DHT {
             tokio::spawn(async move {
                 _ = dht.handle_packet(bytes).await;
             });
-
-            // let (tt, btrees) = KRPC::get_tt(res.clone())?;
-            // let mtag = self.in_flight.lock().await.remove(&tt[0..2]);
-            // let krpc_response = KRPC::convert(btrees, mtag)?;
-            // if we fail to send packets, we quiety ignore it currently
-            // TODO: handle errors more gracefully
         }
     }
     async fn handle_packet(&self, resp_bytes: Vec<u8>) -> Result<(), DHTError> {
@@ -166,7 +167,6 @@ impl DHT {
             MessageType::Query { .. } => todo!(),
             _ => DHTError::UnknownMethod,
         };
-        // TODO:
         Ok(())
     }
 
@@ -183,7 +183,7 @@ impl DHT {
 
         let mut response = vec![0u8; 100];
 
-        let size = udp.send(krpc.serialize()?.as_slice(), &mut response)?; // TODO: remove unwrap
+        let size = udp.send(krpc.serialize()?.as_slice(), &mut response)?;
         response.truncate(size);
         // don't need tt because we already know the message hint + we only sent one KRPC message
         let (_, btrees) = KRPC::get_tt(response)?;
@@ -197,7 +197,7 @@ impl DHT {
     pub fn alive(node_id: [u8; 20], addr: &Url) -> Result<(), DHTError> {
         Self::ping(addr, node_id)
     }
-    pub async fn bootstrap(&mut self, network: PrefferedNetwork) -> Result<(), DHTError> {
+    async fn bootstrap(&mut self, network: PrefferedNetwork) -> Result<(), DHTError> {
         // Use a prefrerred network, if ping fails, try other
         let base = match network {
             PrefferedNetwork::UTORRENT => "udp://router.utorrent.com:6881",
@@ -206,7 +206,7 @@ impl DHT {
             PrefferedNetwork::Bittorrent => "udp://router.bittorrent.com:6881",
             PrefferedNetwork::LibTorrent => "udp://dht.libtorrent.org:25401",
         };
-        // TODO: make sure of this?
+        // TODO: make use of a bunch of bootstrap hosts
         let mut networks = vec![network];
         networks.extend([UTORRENT, Transmission, Aelitis, Bittorrent, LibTorrent]);
 
@@ -331,15 +331,12 @@ impl DHT {
         };
 
         let krpc = KRPC::new(transact_id, query);
-        // TODO: won't work because this makes it so that all packets have the same
-        // transaction id.
         let packet = krpc.serialize()?;
 
-        // let mut udp_response = vec![0u8; 1000];
         self.packet_flight(packet, transact_id, MessageTag::GetPeers, addr)
             .await
     }
-    async fn find_peer(self: &Arc<DHT>, info_hash: [u8; 20]) -> Vec<PeerResponse> {
+    pub async fn find_peer(self: &Arc<DHT>, info_hash: [u8; 20]) -> Vec<PeerResponse> {
         let mut node_queue: HashSet<[u8; 20]> = HashSet::new();
         let mut k_nodes;
         let mut peers = Vec::new();
@@ -403,19 +400,7 @@ mod test {
     #[test]
     async fn bootstrap() -> Result<(), DHTError> {
         let dht = DHT::start(crate::kademlia::PrefferedNetwork::Bittorrent).await?;
-        let tables = &dht.table.lock().await;
-        dbg!(tables);
-        // dbg!(tables.len());
-        // let len: usize = tables
-        //     .iter()
-        //     .enumerate()
-        //     .map(|(idx, x)| {
-        //         print!("{} idx, len: {}\n", idx, x.len());
-        //         x.len()
-        //     })
-        //     .sum();
-        // dbg!(len);
-        // assert!(!tables.is_empty());
+        let _ = &dht.table.lock().await;
         Ok(())
     }
 

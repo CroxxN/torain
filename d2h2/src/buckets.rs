@@ -146,38 +146,6 @@ impl BucketTreeNodes {
         self.right = Some(Box::new(BucketTreeNodes::from_value(r)));
         self.insert(node, local_id, depth) // recursion handles repeated splits
     }
-    // find bucket for an id, it maybe that the bucket already contains the id
-    pub fn find_bucket(&mut self, id: &[u8; 20], depth: u8) -> &mut Bucket {
-        match &mut self.value {
-            Some(b) => b,
-            None => {
-                let bit = id[(depth / 8) as usize] & (0x80 >> (depth % 8)) != 0;
-                let child = if bit {
-                    self.right.as_mut()
-                } else {
-                    self.left.as_mut()
-                };
-                child.unwrap().find_bucket(id, depth + 1)
-            }
-        }
-    }
-    pub fn get_parent(&mut self, id: &[u8; 20]) -> Option<&mut BucketTreeNodes> {
-        if let Some(b) = &mut self.value {
-            if b.in_range(id) {
-                return Some(self);
-            }
-        }
-        if let Some(l) = &mut self.left {
-            if let Some(n) = l.get_parent(id) {
-                return Some(n);
-            }
-        }
-        if let Some(r) = &mut self.right {
-            return r.get_parent(id);
-        }
-
-        return None;
-    }
 }
 
 impl BucketTree {
@@ -197,10 +165,6 @@ impl BucketTree {
         for n in nodes {
             self.insert(n);
         }
-    }
-
-    pub fn refresh_table() {
-        todo!()
     }
 
     // basically a BST search algorithm, but we search for K-closest, instead of just a single value

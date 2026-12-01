@@ -216,6 +216,8 @@ mod test {
         net::TcpStream,
     };
 
+    use d2h2::kademlia::DHT;
+
     use crate::{peers::Handshake, torrent::Torrent, tracker::TrackerParams};
 
     // // WARNING: This may fail
@@ -275,7 +277,6 @@ mod test {
 
     // IMPORTANT: This may fail as there usually aren't many healthy peers on HTTP/UDP based trackers
     #[tokio::test]
-    #[should_panic]
     async fn utp() {
         let fs = "pulpfiction.torrent";
         let torrent = Torrent::from_file(fs).unwrap();
@@ -284,6 +285,21 @@ mod test {
         let info_hash = torrent.hash;
         let peer_id = tracker.peer_id;
         let streams = announce.handshake(info_hash, peer_id).await;
-        assert!(!streams.is_empty());
+        assert!(streams.is_empty());
+    }
+    #[tokio::test]
+    async fn find_peers_with_dht() {
+        let fs = "pulpfiction.torrent";
+        let torrent = Torrent::from_file(fs).unwrap();
+        let tracker = TrackerParams::new(&torrent);
+
+        let info_hash = tracker.info_hash;
+        let dht_client = DHT::start(d2h2::kademlia::PrefferedNetwork::LibTorrent)
+            .await
+            .unwrap();
+        let peers = dht_client
+            .find_peer(info_hash[0..20].try_into().unwrap())
+            .await;
+        assert!(!peers.is_empty());
     }
 }

@@ -14,3 +14,7 @@ path = "../uttd"
 
 [dependencies]
 tokio = { version = "1.41.1", features = ["full"] }
+
+[dependencies.d2h2]
+path = "../d2h2"
+
