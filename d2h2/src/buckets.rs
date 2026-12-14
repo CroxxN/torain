@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, time::SystemTime};
 
-use crate::{kademlia::DHT, serde::NodeInfo};
+use crate::serde::NodeInfo;
 
 const K: usize = 8;
 
@@ -55,13 +55,13 @@ impl Bucket {
             self.last_updated = SystemTime::now();
             return true;
         }
-        if let Err(_) = DHT::alive(node_id, &self.nodes[0].url) {
-            self.nodes.pop_front();
-            self.nodes.push_back(node);
-            self.last_updated = SystemTime::now();
-            return true;
-        }
-        return false;
+        // if DHT::alive(node_id, &self.nodes[0].url).is_err() {
+        //     self.nodes.pop_front();
+        //     self.nodes.push_back(node);
+        //     self.last_updated = SystemTime::now();
+        //     return true;
+        // }
+        false
     }
     pub fn in_range(&self, id: &[u8; 20]) -> bool {
         let idx = (self.depth / 8) as usize;

@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
 use bencode::bencode::BTypes;
+use microvec::MicroVec;
 use uttd::url::{Scheme, Url};
 
 use crate::error::{self, Keys, SerdeError};
 
 #[derive(Debug, PartialEq, Clone)]
-pub struct KRPC {
-    pub transact_id: [u8; 2], // might be more than 2 bytes in actual implementation.
+pub struct Krpc {
+    // according to the bittorrent specification, transact id should be 2-bytes
+    // however, in many real world implementations, the size varies
+    pub transact_id: MicroVec<2>,
     pub message_type: MessageType,
 }
 
@@ -46,7 +49,7 @@ pub enum QueryType {
         implied_port: bool,
         info_hash: [u8; 20],
         port: u16,
-        token: [u8; 20], // make a variable length holder for token
+        token: MicroVec<8>, // make a variable length holder for token
     },
 }
 
@@ -57,19 +60,20 @@ pub enum ResponseType {
         nodes: Vec<NodeInfo>,
     },
     GetPeers {
-        token: Option<[u8; 20]>, // though the BEP 005 says token is required, that's not the case practically. Many nodes don't treat the token like optional
+        token: Option<MicroVec<8>>, // though the BEP 005 says token is required, that's not the case practically. Many nodes don't treat the token like optional
         vals: Peers,
     },
     AnnouncePeer,
 }
 
+// TODO: nodes can return  both values & nodes. process both
 #[derive(Debug, PartialEq, Clone)]
-pub enum Peers {
-    Values(Vec<Url>),
-    Nodes(Vec<NodeInfo>),
+pub struct Peers {
+    pub values: Option<Vec<Url>>,
+    pub nodes: Option<Vec<NodeInfo>>,
 }
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone, Eq, Hash, PartialOrd, Ord)]
 // this can become Copy
 pub struct NodeInfo {
     pub id: [u8; 20],
@@ -78,12 +82,12 @@ pub struct NodeInfo {
 
 #[derive(Debug, PartialEq)]
 pub struct PeerResponse {
-    token: [u8; 20],
+    token: MicroVec<8>,
     peer: Vec<Url>,
 }
 
 impl PeerResponse {
-    pub fn new(token: [u8; 20], peer: Vec<Url>) -> Self {
+    pub fn new(token: MicroVec<8>, peer: Vec<Url>) -> Self {
         Self { token, peer }
     }
 }
@@ -114,8 +118,8 @@ impl KrpcError {
     }
 }
 
-impl KRPC {
-    pub fn new(transaction_id: [u8; 2], method: MessageType) -> Self {
+impl Krpc {
+    pub fn new(transaction_id: MicroVec<2>, method: MessageType) -> Self {
         Self {
             transact_id: transaction_id,
             message_type: method,
@@ -136,7 +140,11 @@ impl KRPC {
         }
     }
 
-    fn query_btrees(tid: [u8; 2], id: [u8; 20], query: QueryType) -> Result<BTypes, SerdeError> {
+    fn query_btrees(
+        tid: MicroVec<2>,
+        id: [u8; 20],
+        query: QueryType,
+    ) -> Result<BTypes, SerdeError> {
         let mut outer_args: BTreeMap<String, BTypes> = BTreeMap::new();
         let mut inner_args = BTreeMap::new();
 
@@ -177,7 +185,7 @@ impl KRPC {
         Ok(BTypes::DICT(outer_args))
     }
     fn response_btrees(
-        tid: [u8; 2],
+        tid: MicroVec<2>,
         id: [u8; 20],
         response: ResponseType,
     ) -> Result<BTypes, SerdeError> {
@@ -198,14 +206,15 @@ impl KRPC {
                 inner_args.insert("nodes".into(), BTypes::BSTRING(ip_node));
             }
             ResponseType::GetPeers { token, vals } => {
-                if let Peers::Nodes(nodes) = vals {
+                if let Some(n) = vals.nodes {
                     let mut ip_node = Vec::new();
-                    for node_info in nodes.into_iter() {
+                    for node_info in n.into_iter() {
                         ip_node.extend_from_slice(&node_info.id);
                         ip_node.extend_from_slice(node_info.url.to_bytes()?.as_slice());
                     }
                     inner_args.insert("nodes".into(), BTypes::BSTRING(ip_node));
-                } else if let Peers::Values(v) = vals {
+                }
+                if let Some(v) = vals.values {
                     let ip_node = v
                         .into_iter()
                         .map(|url| -> Result<_, SerdeError> {
@@ -224,7 +233,7 @@ impl KRPC {
         outer_args.insert("t".into(), BTypes::BSTRING(tid.into()));
         Ok(BTypes::DICT(outer_args))
     }
-    fn error_btrees(tid: [u8; 2], e: KrpcError) -> Result<BTypes, SerdeError> {
+    fn error_btrees(tid: MicroVec<2>, e: KrpcError) -> Result<BTypes, SerdeError> {
         let mut outer_args: BTreeMap<String, BTypes> = BTreeMap::new();
 
         outer_args.insert("y".into(), BTypes::BSTRING(b"e".into()));
@@ -237,7 +246,7 @@ impl KRPC {
         outer_args.insert("e".into(), BTypes::LIST(combined_message));
         Ok(BTypes::DICT(outer_args))
     }
-    pub fn get_tt(message: Vec<u8>) -> Result<(Vec<u8>, BTreeMap<String, BTypes>), SerdeError> {
+    pub fn get_tt(message: Vec<u8>) -> Result<(MicroVec<2>, BTreeMap<String, BTypes>), SerdeError> {
         // return actual typed tt?
         let deserialized =
             if let BTypes::DICT(d) = bencode::bencode::decode(&mut message.into_iter())? {
@@ -246,7 +255,7 @@ impl KRPC {
                 // TODO: more helpful error message
                 return Err(error::SerdeError::BencodeGenericError);
             };
-        let transaction_id: Vec<u8> = deserialized
+        let transaction_id: MicroVec<2> = deserialized
             .get("t")
             .ok_or(SerdeError::MissingKey(Keys::TransactionId))?
             .try_into()?;
@@ -337,19 +346,21 @@ impl KRPC {
                 } else {
                     ResponseType::AnnouncePeer
                 };
-                Ok(MessageType::Response { id: id, response })
+                Ok(MessageType::Response { id, response })
             }
             MessageTag::FindNode | MessageTag::GetPeers => {
-                let token: Option<[u8; 20]> = if let Some(BTypes::BSTRING(bs)) = d.get("token") {
-                    let mut tks = [0u8; 20];
-                    tks[0..bs.len()].copy_from_slice(bs.as_slice());
-                    Some(tks)
+                let token: Option<MicroVec<8>> = if let Some(bt) = d.get("token") {
+                    let t: MicroVec<8> = bt.try_into()?;
+                    Some(t)
                 } else {
                     None
                 };
                 // get_peers responses may carry both "values" and "nodes"; prefer the peers
-                let has_values = hint == MessageTag::GetPeers && d.contains_key("values");
-                if let (Some(BTypes::BSTRING(bs)), false) = (d.get("nodes"), has_values) {
+                let mut peer_response = Peers {
+                    values: None,
+                    nodes: None,
+                };
+                if let Some(BTypes::BSTRING(bs)) = d.get("nodes") {
                     if bs.len() % 26 != 0 {
                         return Err(SerdeError::BencodeGenericError);
                     }
@@ -366,20 +377,19 @@ impl KRPC {
                             }
                         })
                         .collect();
-                    let response = if hint == MessageTag::FindNode {
-                        ResponseType::FindNode { nodes: ips }
-                    } else {
-                        ResponseType::GetPeers {
-                            token,
-                            vals: Peers::Nodes(ips),
-                        }
-                    };
-                    Ok(MessageType::Response { id, response })
-                } else if let Some(BTypes::LIST(l)) = d.get("values") {
+                    if hint == MessageTag::FindNode {
+                        return Ok(MessageType::Response {
+                            id,
+                            response: ResponseType::FindNode { nodes: ips },
+                        });
+                    }
+                    peer_response.nodes = Some(ips);
+                }
+                if let Some(BTypes::LIST(l)) = d.get("values") {
                     // create urls from the compact url info contained in bs
                     // this contains the actual peers for the find_peers query
                     let ips = l
-                        .into_iter()
+                        .iter()
                         .filter_map(|b| match b {
                             BTypes::BSTRING(bs) if bs.len() >= 6 => {
                                 let ip: [u8; 4] = bs[0..4].try_into().ok()?;
@@ -389,16 +399,15 @@ impl KRPC {
                             _ => None,
                         })
                         .collect();
-                    Ok(MessageType::Response {
-                        id,
-                        response: ResponseType::GetPeers {
-                            token,
-                            vals: Peers::Values(ips),
-                        },
-                    })
-                } else {
-                    Err(error::SerdeError::UnidentifiedQuery)
+                    peer_response.values = Some(ips);
                 }
+                Ok(MessageType::Response {
+                    id,
+                    response: ResponseType::GetPeers {
+                        token,
+                        vals: peer_response,
+                    },
+                })
             }
         }
     }
@@ -475,7 +484,7 @@ impl KRPC {
                 })
             }
             // TODO: change error type
-            _ => return Err(error::SerdeError::InvalidMessageType),
+            _ => Err(error::SerdeError::InvalidMessageType),
         }
     }
 }
@@ -484,6 +493,7 @@ impl KRPC {
 #[cfg(test)]
 mod test {
 
+    use microvec::{microvec, MicroVec};
     use uttd::url::Url;
 
     use crate::{
@@ -494,15 +504,15 @@ mod test {
         },
     };
 
-    use super::{MessageType, KRPC};
+    use super::{Krpc, MessageType};
 
     #[test]
     fn deserialize_response_transaction_id() -> Result<(), SerdeError> {
         let bytes = "d1:rd2:id20:mnopqrstuvwxyz123456e1:t2:aa1:y1:re"
             .as_bytes()
             .to_vec();
-        let (_, res) = KRPC::get_tt(bytes)?;
-        let res = KRPC::convert(res, Some(MessageTag::Ping))?;
+        let (_, res) = Krpc::get_tt(bytes)?;
+        let res = Krpc::convert(res, Some(MessageTag::Ping))?;
         Ok(assert_eq!(res.transact_id, ['a' as u8, 'a' as u8]))
     }
     #[test]
@@ -510,8 +520,8 @@ mod test {
         let bytes = "d1:rd2:id20:mnopqrstuvwxyz123456e1:t2:aa1:y1:re"
             .as_bytes()
             .to_vec();
-        let (_, res) = KRPC::get_tt(bytes)?;
-        let res = KRPC::convert(res, Some(MessageTag::Ping))?;
+        let (_, res) = Krpc::get_tt(bytes)?;
+        let res = Krpc::convert(res, Some(MessageTag::Ping))?;
         Ok(assert_ne!(res.transact_id, ['b' as u8, 'b' as u8]))
     }
     #[test]
@@ -520,11 +530,11 @@ mod test {
             .as_bytes()
             .to_vec();
 
-        let (_, res) = KRPC::get_tt(bytes)?;
-        let res = KRPC::convert(res, Some(MessageTag::Ping))?;
+        let (_, res) = Krpc::get_tt(bytes)?;
+        let res = Krpc::convert(res, Some(MessageTag::Ping))?;
 
-        let expected_res = KRPC {
-            transact_id: ['a' as u8, 'a' as u8],
+        let expected_res = Krpc {
+            transact_id: microvec!['a' as u8, 'a' as u8],
             message_type: MessageType::Response {
                 id: b"mnopqrstuvwxyz123456".to_vec().try_into()?,
                 response: ResponseType::Ping,
@@ -538,23 +548,26 @@ mod test {
         let bytes =
             b"d1:rd2:id20:abcdefghij01234567895:token8:deadbeef6:valuesl6:\x7f\x00\x00\x01\x1a\xe1ee1:t2:aa1:y1:re"
                 .to_vec();
-        let (_, res) = KRPC::get_tt(bytes)?;
-        let res = KRPC::convert(res, Some(MessageTag::GetPeers))?;
+        let (_, res) = Krpc::get_tt(bytes)?;
+        let res = Krpc::convert(res, Some(MessageTag::GetPeers))?;
 
-        let mut token = [0u8; 20];
-        token[0..8].copy_from_slice(b"deadbeef");
-        let token = Some(token);
+        let token = Some(MicroVec::from(b"deadbeef"));
         let urls = vec![Url::new("udp://127.0.0.1:6881")?];
+
+        let peer_response = Peers {
+            values: Some(urls),
+            nodes: None,
+        };
 
         let expected_response = ResponseType::GetPeers {
             token,
-            vals: Peers::Values(urls),
+            vals: peer_response,
         };
 
         Ok(assert_eq!(
             res,
-            KRPC {
-                transact_id: [b'a', b'a'],
+            Krpc {
+                transact_id: microvec![b'a', b'a'],
                 message_type: MessageType::Response {
                     id: b"abcdefghij0123456789".to_owned().try_into().unwrap(),
                     response: expected_response
@@ -567,22 +580,27 @@ mod test {
         let bytes =
             b"d1:rd2:id20:abcdefghij01234567895:nodes26:00000000000000000001\x7f\x00\x00\x01\x1a\xe1e1:t2:aa1:y1:re"
                 .to_vec();
-        let (_, res) = KRPC::get_tt(bytes)?;
-        let res = KRPC::convert(res, Some(MessageTag::GetPeers))?;
+        let (_, res) = Krpc::get_tt(bytes)?;
+        let res = Krpc::convert(res, Some(MessageTag::GetPeers))?;
 
         let url = Url::new("udp://127.0.0.1:6881")?;
 
-        let expected_response = ResponseType::GetPeers {
-            token: None,
-            vals: Peers::Nodes(vec![NodeInfo {
+        let peer_response = Peers {
+            nodes: Some(vec![NodeInfo {
                 id: b"00000000000000000001".to_owned().into(),
                 url,
             }]),
+            values: None,
+        };
+
+        let expected_response = ResponseType::GetPeers {
+            token: None,
+            vals: peer_response,
         };
         Ok(assert_eq!(
             res,
-            KRPC {
-                transact_id: [b'a', b'a'],
+            Krpc {
+                transact_id: microvec![b'a', b'a'],
                 message_type: MessageType::Response {
                     id: b"abcdefghij0123456789".to_owned().try_into().unwrap(),
                     response: expected_response
@@ -597,10 +615,10 @@ mod test {
             id: [0; 20],
             query: crate::serde::QueryType::Ping,
         };
-        let krpc = KRPC::new(['a' as u8, 'a' as u8], message);
+        let krpc = Krpc::new(microvec!['a' as u8, 'a' as u8], message);
         let serialized_krpc = krpc.clone().serialize()?;
-        let (_, res) = KRPC::get_tt(serialized_krpc)?;
-        let res = KRPC::convert(res, None)?;
+        let (_, res) = Krpc::get_tt(serialized_krpc)?;
+        let res = Krpc::convert(res, None)?;
         Ok(assert_eq!(krpc, res))
     }
 
@@ -610,10 +628,10 @@ mod test {
             id: [0; 20],
             response: crate::serde::ResponseType::Ping,
         };
-        let krpc = KRPC::new(['a' as u8, 'a' as u8], message);
+        let krpc = Krpc::new(microvec!['a' as u8, 'a' as u8], message);
         let serialized_krpc = krpc.clone().serialize()?;
-        let (_, res) = KRPC::get_tt(serialized_krpc)?;
-        let deserialized_krpc = KRPC::convert(res, Some(Ping))?;
+        let (_, res) = Krpc::get_tt(serialized_krpc)?;
+        let deserialized_krpc = Krpc::convert(res, Some(Ping))?;
         Ok(assert_eq!(krpc, deserialized_krpc))
     }
 
@@ -623,19 +641,19 @@ mod test {
             implied_port: true,
             info_hash: [0; 20],
             port: 6881,
-            token: b"aoeusnthaoeusnthaaaa".to_owned(),
+            token: MicroVec::from(b"aoeusnthaoeusnthaaaa"),
         };
 
         let message = MessageType::Query {
             id: [0; 20],
             query: ap,
         };
-        let krpc = KRPC::new(['a' as u8, 'a' as u8], message);
+        let krpc = Krpc::new(microvec!['a' as u8, 'a' as u8], message);
 
         let serialized_krpc = krpc.clone().serialize()?;
 
-        let (_, res) = KRPC::get_tt(serialized_krpc)?;
-        let deserialized_krpc = KRPC::convert(res, None)?;
+        let (_, res) = Krpc::get_tt(serialized_krpc)?;
+        let deserialized_krpc = Krpc::convert(res, None)?;
         Ok(assert_eq!(krpc, deserialized_krpc))
     }
     #[test]
@@ -643,14 +661,14 @@ mod test {
         let bytes = "d1:rd2:id20:mnopqrstuvwxyz123456e1:y1:re"
             .as_bytes()
             .to_vec();
-        let res = KRPC::get_tt(bytes);
+        let res = Krpc::get_tt(bytes);
         assert_eq!(res, Err(SerdeError::MissingKey(Keys::TransactionId)))
     }
     // failing, says pass but the error isn't expected
     #[test]
     fn slice_error() {
         let bytes = "d1:rd2:id99:mnope1:t2:aa1:y1:re".as_bytes().to_vec();
-        let res = KRPC::get_tt(bytes);
+        let res = Krpc::get_tt(bytes);
         assert_eq!(res, Err(SerdeError::MissingKey(Keys::TransactionId)))
     }
 }

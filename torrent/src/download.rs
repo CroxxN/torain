@@ -29,7 +29,6 @@ pub enum DownloadError {
 
 impl Message {
     fn try_from(value: &[u8], len: usize) -> Self {
-        
         match value[0] {
             // id
             0 => Self::Choke,
@@ -38,7 +37,9 @@ impl Message {
             3 => Self::NotInterested,
             4 => Self::Have(u32::from_be_bytes(value[1..5].try_into().unwrap())),
             5 => Self::BitField(Bitfield::from_bytes(&value[1..(len - 1)], value.len())),
+            6 => unimplemented!("6: Request unimplemented"),
             7 => Self::Piece(value[1..(len - 9)].to_vec()),
+            8 => unimplemented!("8: Cancel unimplemented"),
             13 => Self::Request,
             _ => todo!(),
         }
@@ -142,8 +143,8 @@ impl Participants {
         let file_size = t.calculate_left();
         let block_size = t.info.piece_length;
         let folder = &t.info.name;
-        let path = PathBuf::from_str(folder).unwrap();
-
+        let mut path = PathBuf::from_str("/tmp").unwrap();
+        path.push(folder);
         Self {
             file_size,
             block_size,
@@ -198,17 +199,22 @@ impl Participants {
         // continous receiving from multiple sources
         loop {
             if let Some((idx, value)) = rx.recv().await {
+                dbg!("DBG: {}", &value);
                 // TODO:
                 match value {
                     Message::BitField(x_field) => piece_map.push(x_field),
                     Message::Choke => peer_chok.set(idx),
                     Message::Unchoke => peer_chok.set(idx),
                     Message::Interested => peer_interested.set(idx),
+                    Message::Piece(_x) => {
+                        unimplemented!("Piece Recived")
+                    }
                     _ => {
                         println!("{:?}", value);
-                        unimplemented!()
+                        unimplemented!("Unimplemented, Unspecified")
                     }
                 };
+                break;
             }
             println!("{:?}", piece_map);
         }
@@ -217,22 +223,26 @@ impl Participants {
 
 #[cfg(test)]
 mod test {
-    // use crate::download::Participants;
-    // use crate::{torrent::Torrent, tracker::TrackerParams};
+    use crate::download::Participants;
+    use crate::{torrent::Torrent, tracker::TrackerParams};
 
-    // #[tokio::test]
-    // async fn listen() {
-    //     let fs = "debian.torrent";
-    //     // let fs = "pulpfiction.torrent";
-    //     // let fs = "nocountry.torrent";
-    //     let torrent = Torrent::from_file(fs).unwrap();
-    //     let tracker = TrackerParams::new(&torrent);
-    //     let announce = tracker.announce().unwrap();
-    //     let info_hash = torrent.hash;
-    //     let peer_id = tracker.peer_id;
-    //     let streams = announce.handshake(info_hash, peer_id).await;
-    //     assert!(streams.len() > 1);
-    //     let down = Participants::new(&torrent, streams).await;
-    //     down.download().await;
-    // }
+    #[tokio::test]
+    async fn listen() {
+        let fs = "debian.torrent";
+        // let fs = "pulpfiction.torrent";
+        // let fs = "nocountry.torrent";
+        println!("Checkpoint");
+        let torrent = Torrent::from_file(fs).unwrap();
+        let tracker = TrackerParams::new(&torrent);
+        println!("Checkpoint");
+        let announce = tracker.announce().unwrap();
+        dbg!(&announce);
+        let info_hash = torrent.hash;
+        let peer_id = tracker.peer_id;
+        let streams = announce.handshake(info_hash, peer_id).await;
+        dbg!(&streams);
+        assert!(streams.len() >= 1);
+        let down = Participants::new(&torrent, streams).await;
+        down.download().await;
+    }
 }

@@ -28,7 +28,7 @@ fn _publish_btypes(b: BTypes) -> Result<(), FromUtf8Error> {
             if let Ok(s) = String::from_utf8(b.clone()) {
                 println!("{}", s);
             } else {
-                b.into_iter().for_each(|b| print!("{:#02x} ", b));
+                b.into_iter().for_each(|b| print!("{:#04x} ", b));
                 println!();
             }
         }

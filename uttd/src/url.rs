@@ -1,7 +1,9 @@
+use std::fmt::format;
+
 use crate::error::UrlError;
 
 /// Url
-#[derive(PartialEq, Eq, Debug, Clone)]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, PartialOrd, Ord)]
 // TODO: modify this to make it Copy
 pub struct Url {
     /// Scheme of the url --- HTTPS, HTTP or UDP
@@ -12,7 +14,7 @@ pub struct Url {
     pub location: String,
 }
 
-#[derive(PartialEq, Eq, Debug, Clone)]
+#[derive(PartialEq, Eq, Debug, Clone, Hash, PartialOrd, Ord)]
 pub enum Scheme {
     HTTP,
     HTTPS,
@@ -114,6 +116,10 @@ impl<'a> Url {
     pub fn port(&self) -> u16 {
         let (_, port) = self.host.split_once(':').unwrap();
         port.parse().unwrap()
+    }
+    pub fn set_port(&mut self, port: u16) {
+        let (ip, _) = self.host.split_once(':').unwrap();
+        *self = Self::from_ip(ip, port).unwrap();
     }
 }
 

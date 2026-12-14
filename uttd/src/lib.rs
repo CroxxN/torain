@@ -12,6 +12,8 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::{Scheme, Url};
 
+use crate::error::UrlError;
+
 #[derive(Debug)]
 pub enum UttdError {
     IpParseFail(AddrParseError),
@@ -35,6 +37,13 @@ impl From<std::io::Error> for UttdError {
 impl From<tokio::time::error::Elapsed> for UttdError {
     fn from(value: tokio::time::error::Elapsed) -> Self {
         Self::RequestTimeout(value)
+    }
+}
+
+impl From<UrlError> for UttdError {
+    // TODO: return actual error
+    fn from(_: UrlError) -> Self {
+        Self::FailedRequest
     }
 }
 
@@ -149,7 +158,7 @@ impl Stream {
             // change this
             assert!(res.len() == 68);
             stream.read_exact(res).unwrap();
-            return Ok(68);
+            Ok(68)
         }
     }
 
@@ -166,7 +175,7 @@ impl Stream {
             }
         }
         // if after 5 tires still no response, return error
-        return Err(UttdError::FailedRequest);
+        Err(UttdError::FailedRequest)
     }
 
     /// Perform a get request on this stream
@@ -293,7 +302,7 @@ impl<'a> AsyncStream {
         data: &[u8],
         addr: &Url,
     ) -> Result<usize, UttdError> {
-        let read = utp.send_to(&data, &addr.host).await?;
+        let read = utp.send_to(data, &addr.host).await?;
         Ok(read)
     }
 
@@ -343,11 +352,27 @@ impl<'a> AsyncStream {
         _ = tokio::time::timeout(Duration::from_secs(121), utp.recv(res)).await??;
         Ok(())
     }
-    pub async fn receive_udp(&self, res: &mut Vec<u8>) -> Result<usize, UttdError> {
+    pub async fn receive_udp(&self, res: &mut [u8]) -> Result<usize, UttdError> {
         match &self.async_stream_type {
             AsyncStreamType::TcpStream(_) => Err(UttdError::FailedRequest),
             AsyncStreamType::UtpStream(u) => {
                 Ok(tokio::time::timeout(Duration::from_secs(5), u.recv(res)).await??)
+            }
+        }
+    }
+    pub async fn receive_udp_from(&self, res: &mut Vec<u8>) -> Result<(usize, Url), UttdError> {
+        match &self.async_stream_type {
+            AsyncStreamType::TcpStream(_) => Err(UttdError::FailedRequest),
+            AsyncStreamType::UtpStream(u) => {
+                let (usize, source) =
+                    tokio::time::timeout(Duration::from_secs(5), u.recv_from(res)).await??;
+                if source.is_ipv6() {
+                    // TODO: not handling ipv6 currently
+                    return Err(UttdError::FailedRequest);
+                }
+                let ip = source.ip().to_string();
+                let port = source.port();
+                Ok((usize, Url::from_ip(&ip, port)?))
             }
         }
     }

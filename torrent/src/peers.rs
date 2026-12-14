@@ -216,9 +216,13 @@ mod test {
         net::TcpStream,
     };
 
-    use d2h2::kademlia::DHT;
+    use d2h2::kademlia::{PrefferedNetwork::LibTorrent, DHT};
 
-    use crate::{peers::Handshake, torrent::Torrent, tracker::TrackerParams};
+    use crate::{
+        peers::Handshake,
+        torrent::Torrent,
+        tracker::{self, TrackerParams},
+    };
 
     // // WARNING: This may fail
     #[test]
@@ -289,7 +293,7 @@ mod test {
     }
     #[tokio::test]
     async fn find_peers_with_dht() {
-        let fs = "pulpfiction.torrent";
+        let fs = "debian.torrent";
         let torrent = Torrent::from_file(fs).unwrap();
         let tracker = TrackerParams::new(&torrent);
 
@@ -301,5 +305,27 @@ mod test {
             .find_peer(info_hash[0..20].try_into().unwrap())
             .await;
         assert!(!peers.is_empty());
+    }
+    #[tokio::test]
+    async fn find_multi_info_peers_dht() {
+        let fs = "TE_Bib_T.torrent";
+        let torrent = Torrent::from_file(fs).unwrap();
+        let tracker = TrackerParams::new(&torrent);
+
+        let info_hash = torrent.hash;
+        let peer_id = tracker.peer_id;
+
+        let (announce_url, announce_list) = (&torrent.announce, &torrent.announce_list);
+        dbg!((announce_url, announce_list));
+
+        let announce = tracker.announce().unwrap();
+
+        let streams = announce.handshake(info_hash, peer_id).await;
+        dbg!(&streams);
+
+        let dht_client = DHT::start(LibTorrent).await.unwrap();
+        let peers = dht_client.find_peer(info_hash).await;
+
+        dbg!(peers);
     }
 }

@@ -5,3 +5,6 @@ edition = "2021"
 
 [dependencies.uttd]
 path = "../uttd"
+
+[dependencies.microvec]
+path = "../microvec"

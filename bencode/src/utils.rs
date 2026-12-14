@@ -1,6 +1,7 @@
 use std::fmt::Display;
 
 use crate::bencode::{self, BTypes};
+use microvec::MicroVec;
 use uttd::{error::UrlError, url::Url};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +23,7 @@ pub fn bcode_to_u8(bcode: &str) -> impl Iterator<Item = u8> + '_ {
     bcode.bytes()
 }
 
-pub fn vec_to_string(holder: &Vec<u8>) -> String {
+pub fn vec_to_string(holder: &[u8]) -> String {
     let vecstring = holder.iter().map(|&t| t as char).collect::<String>();
     vecstring
 }
@@ -122,5 +123,21 @@ impl TryFrom<&BTypes> for [u8; 20] {
         } else {
             Err(BencodeErr::Berr)
         }
+    }
+}
+
+impl TryFrom<&BTypes> for MicroVec<2> {
+    type Error = BencodeErr;
+    fn try_from(value: &BTypes) -> Result<Self, Self::Error> {
+        let value: &[u8] = value.try_into()?;
+        Ok(MicroVec::from(value))
+    }
+}
+
+impl TryFrom<&BTypes> for MicroVec<8> {
+    type Error = BencodeErr;
+    fn try_from(value: &BTypes) -> Result<Self, Self::Error> {
+        let value: &[u8] = value.try_into()?;
+        Ok(MicroVec::from(value))
     }
 }
